@@ -32,12 +32,12 @@ local FauxScrollFrame_Update = FauxScrollFrame_Update
 local GameTooltip = GameTooltip
 local GameTooltip_Hide = GameTooltip_Hide
 local GetItemLevelColor = GetItemLevelColor
-local GetNumRaidMembers = GetNumRaidMembers
 local GetSpecializationInfoForClassID = GetSpecializationInfoForClassID
 local GetTime = GetTime
 local HandleURL = HandleURL
 local IsAddOnLoaded = IsAddOnLoaded
 local IsIgnored = IsIgnored
+local IsInRaid = IsInRaid
 
 local C_Inspect_GetArmoryCharacterLink = C_Inspect.GetArmoryCharacterLink
 local C_LFGList_GetApplicantMemberInfo = C_LFGList.GetApplicantMemberInfo
@@ -935,7 +935,7 @@ function LL:UpdateBrowseButtons()
 
 	local frame = _G.LFGListFrame
 	local button = frame.SearchPanel.BackToGroupButton
-	button:SetText(GetNumRaidMembers() > 0 and L["Return to my raid"] or L["Return to my group"])
+	button:SetText(IsInRaid() and L["Return to my raid"] or L["Return to my group"])
 	button:SetWidth(max(144, button:GetTextWidth() + 24))
 	button:Show()
 	frame.SearchPanel.BackButton:Hide()

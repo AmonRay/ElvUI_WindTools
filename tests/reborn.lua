@@ -1,0 +1,252 @@
+-- Run from the repository root with Lua 5.1: lua tests/reborn.lua
+local function noop() end
+local W = { Modules = { Skins = {} }, Utilities = {}, RegisterModule = noop }
+local F = { SetFontWithDB = noop, SetFontColorWithDB = noop }
+local E = { Libs = {}, myguid = "player", GetModule = noop }
+function W:NewModule(name)
+	self.Modules[name] = { GetName = function() return name end }
+	return self.Modules[name]
+end
+function W:GetModule(name)
+	return assert(self.Modules[name])
+end
+local function loadModule(path)
+	assert(loadfile("ElvUI_WindTools/" .. path .. ".lua"))("ElvUI_WindTools", { W, F, E, {} })
+end
+
+tinsert, tremove, strfind, strmatch = table.insert, table.remove, string.find, string.match
+SlashCmdList = {}
+
+-- An instance-only group uses INSTANCE_CHAT. Preserve explicit channels and home groups.
+do
+	LE_PARTY_CATEGORY_HOME, LE_PARTY_CATEGORY_INSTANCE = 1, 2
+	local home, raid = false, false
+	IsInGroup = function(category) return category ~= LE_PARTY_CATEGORY_HOME or home end
+	IsInRaid = function(category) return raid and IsInGroup(category) end
+	loadModule("Modules/Announcement/Core")
+	local a = W:GetModule("Announcement")
+	local channels = { party = "PARTY", raid = "RAID" }
+	assert(a:GetChannel(channels) == "INSTANCE_CHAT")
+	assert(a:GetChannel({ party = "NONE" }) == "NONE")
+	home = true
+	assert(a:GetChannel(channels) == "PARTY")
+	raid, home = true, false
+	assert(a:GetChannel(channels) == "INSTANCE_CHAT")
+	home = true
+	assert(a:GetChannel(channels) == "RAID")
+end
+
+-- Reborn supplies hideCaster and both raid flags before the spell payload.
+do
+	COMBATLOG_OBJECT_REACTION_HOSTILE = 64
+	bit = { band = function(flags, mask) return flags == mask and mask or 0 end }
+	GetSpellInfo = function(id) return "spell", nil, id end
+	GetTime = function() return 1 end
+	local announcement = W:GetModule("Announcement")
+	loadModule("Modules/Announcement/Events")
+	loadModule("Modules/Combat/InterruptTracker")
+	local tracker = W:GetModule("InterruptTracker")
+	local casts, updates = 0, 0
+	function announcement:Utility(id)
+		assert(id == 2139)
+		casts = casts + 1
+	end
+	function tracker:Layout() updates = updates + 1 end
+	function E:Delay(seconds, expire, entry)
+		assert(seconds == 24 and entry.texture == 2139)
+		expire(entry)
+	end
+	local function cast(module, guid, flags)
+		module:COMBAT_LOG_EVENT_UNFILTERED("COMBAT_LOG_EVENT_UNFILTERED", 42, "SPELL_CAST_SUCCESS",
+			false, guid, "source", flags, 0, "target", "dest", 0, 0, 2139)
+	end
+	cast(announcement, "player", 1)
+	cast(announcement, "other", 64)
+	cast(tracker, "other", 1)
+	cast(tracker, "other", 64)
+	assert(casts == 1 and updates == 2)
+end
+
+-- Gossip returns five values per active quest and six per available quest.
+do
+	local npc, active, selected = 123, true
+	UnitGUID = function() return npc end
+	C_GUID = {
+		IsCreature = function(id) return id == npc end,
+		GetObjectID = function(id) return id end,
+	}
+	GetGossipOptions = noop
+	GetNumTrackingTypes = function() return 0 end
+	GetNumQuestLogEntries = function() return 0 end
+	GetGossipActiveQuests = function()
+		if active then return "one", 1, false, false, false, "two", 2, false, true, false end
+	end
+	GetGossipAvailableQuests = function()
+		return "low", 1, true, false, false, true, "normal", 2, false, false, false, false
+	end
+	SelectGossipActiveQuest = function(i) selected = "active" .. i end
+	SelectGossipAvailableQuest = function(i) selected = "new" .. i end
+	loadModule("Modules/Quest/TurnIn")
+	local ti = W:GetModule("TurnIn")
+	ti.db = { mode = "ALL", pauseModifier = "NONE" }
+	ti:GOSSIP_SHOW()
+	assert(selected == "active2")
+	active = false
+	ti:GOSSIP_SHOW()
+	assert(selected == "new2")
+	selected, npc = nil, 4311
+	ti:GOSSIP_SHOW()
+	assert(not selected)
+end
+
+-- Simulate cache replies arriving in reverse order on a reused button.
+do
+	local pending, cached = {}, {}
+	C_Item = {
+		RequestServerCache = function(id, callback) pending[id] = callback end,
+		GetItemInfo = function(id)
+			if cached[id] then return "item" .. id, nil, 1, 200, nil, nil, nil, nil, nil, id end
+		end,
+	}
+	GetItemCount = function() return 1 end
+	InCombatLockdown = function() return false end
+	loadModule("Core/Utilities/Async")
+	loadModule("Modules/Item/ExtraItemBar")
+	local bar = W:GetModule("ExtraItemsBar")
+	local button = {
+		tex = { SetTexture = function(self, id) self.id = id end, SetVertexColor = noop },
+		count = { SetText = noop }, SetScript = noop, SetAttribute = noop,
+		SetBackdropBorderColor = noop, EnableMouse = noop, Show = noop,
+	}
+	bar:SetUpButton(button, { itemID = 10, questLogIndex = 7 })
+	assert(button.questLogIndex == 7)
+	bar:SetUpButton(button, { itemID = 11 })
+	cached[11], cached[10] = true, true
+	pending[11]()
+	pending[10]()
+	assert(button.itemName == "item11" and button.tex.id == 11 and not button.questLogIndex)
+end
+
+-- A void storage flag precedes the slot and bag in the unpacked location.
+do
+	EQUIPMENTFLYOUT_FIRST_SPECIAL_LOCATION = 100
+	EquipmentManager_UnpackLocation = function(id)
+		if id == 1 then return true, false, true, false, 5, 0 end
+		if id == 2 then return true, false, false, false, 16 end
+		return false, false, false, true, 3
+	end
+	ItemLocation = {
+		CreateFromBagAndSlot = function(_, bag, slot)
+			return { GetBagAndSlot = function() return bag, slot end, GetEquipmentSlot = noop }
+		end,
+		CreateFromEquipmentSlot = function(_, slot)
+			return { GetBagAndSlot = noop, GetEquipmentSlot = function() return slot end }
+		end,
+	}
+	GetContainerItemLink = function(bag, slot) assert(bag == 0 and slot == 5) return "item:1" end
+	GetInventoryItemLink = function(unit, slot) assert(unit == "player" and slot == 16) return "item:2" end
+	local settings = {}
+	local label = { SetText = noop, ClearAllPoints = noop, Point = noop }
+	local button = { itemLevel = label, location = 1 }
+	EquipmentFlyoutFrame = {
+		buttons = { button },
+		button = { GetParent = function() return { flyoutSettings = settings } end },
+	}
+	loadModule("Modules/Item/ItemLevel")
+	local il = W:GetModule("ItemLevel")
+	il.db = { enable = true, flyout = { enable = true, font = {} } }
+	il:FlyoutButton()
+	assert(label.windItemLink == "item:1")
+	button.location = 2
+	il:FlyoutButton()
+	assert(label.windItemLink == "item:2")
+	button.location = 3
+	il:FlyoutButton()
+	assert(label.windItemLink == nil)
+	settings.useItemLocation = true
+	function button:GetItemLocation() return ItemLocation:CreateFromEquipmentSlot(16) end
+	il:FlyoutButton()
+	assert(label.windItemLink == "item:2")
+end
+
+-- Only the initiator's empty ready check frame should be hidden.
+do
+	local skins, hook, hidden = W.Modules.Skins, nil, false
+	skins.AddCallback, skins.ReskinTab, skins.CreateShadow = noop, noop, noop
+	function skins:CheckDB() return true end
+	function skins:SecureHook(name, callback) assert(name == "ShowReadyCheck") hook = callback end
+	UnitIsUnit = function(a, b) return a == b end
+	ReadyCheckFrame = { Hide = function() hidden = true end }
+	loadModule("Modules/Skins/Blizzard/LookingForGroup")
+	skins:LookingForGroupFrames()
+	hook("party1")
+	assert(not hidden)
+	hook("player")
+	assert(hidden)
+end
+
+-- Reborn difficulty IDs 3/4 are normal raids and ID 8 is a mythic dungeon.
+do
+	gsub = string.gsub
+	DIFFICULTY_DUNGEON_MYTHIC, DIFFICULTY_DUNGEON_HEROIC = 8, 2
+	local kind, difficulty, players, key = "raid", 3, 10, nil
+	IsInInstance = function() return true, kind end
+	GetInstanceInfo = function() return "instance", kind, difficulty, "", players end
+	GetDifficultyInfo = function(id) return "name", "type", id == 5 or id == 6 end
+	C_ChallengeMode = { GetActiveKeystoneInfo = function() return key end }
+	loadModule("Modules/Maps/InstanceDifficulty")
+	local id = W:GetModule("InstanceDifficulty")
+	local strings = { ["10-player Normal"] = "10N", ["25-player Heroic"] = "25H",
+		["Mythic Party"] = "M", ["Mythic Keystone"] = "M+%mplus%" }
+	id.db = { difficulty = { customStrings = strings } }
+	id.frame = { text = { SetText = function(self, text) self.value = text end }, SetShown = noop }
+	local function expect(value)
+		id:UpdateFrame()
+		assert(id.frame.text.value == value)
+	end
+	expect("10N")
+	difficulty, players = 6, 25
+	expect("25H")
+	kind, difficulty, players = "party", 8, 5
+	expect("M")
+	key = 12
+	expect("M+12")
+end
+
+-- Changing the ElvUI shape must restore the mask, backdrop and clickable area together.
+do
+	ceil, floor, max, min, format = math.ceil, math.floor, math.max, math.min, string.format
+	local function frame()
+		return {
+			IsShown = function() return false end, GetEffectiveScale = function() return 1 end,
+			GetHeight = function() return 200 end, GetWidth = function() return 200 end,
+			SetClampedToScreen = noop, SetClampRectInsets = noop, SetOutside = noop,
+			ClearAllPoints = noop, Point = noop, Size = noop,
+		}
+	end
+	Minimap, MinimapMover, MinimapPanel = frame(), frame(), frame()
+	Minimap.backdrop = frame()
+	function Minimap.backdrop:SetShown(value) self.visible = value end
+	function Minimap:SetMaskTexture(texture) self.mask = texture end
+	function Minimap:SetHitRectInsets(_, _, top, bottom) assert(top == bottom) self.inset = top end
+	local map = { db = {}, Initialized = true, MapHolder = frame(), LocationPanel = frame() }
+	function map:SetMinimapMask(square) Minimap.mask = square and "square" or "circle" end
+	E.GetModule = function() return map end
+	E.MinimapSize, E.Border = 200, 1
+	E.Scale = function(_, value) return value end
+	E.db = { general = { minimap = { scale = 1 } } }
+	loadModule("Modules/Maps/RectangleMinimap")
+	local rm = W:GetModule("RectangleMinimap")
+	rm.UnregisterEvent = noop
+	rm.db = { enable = true, heightPercentage = 0.5 }
+	rm:ChangeShape()
+	assert(Minimap.mask:match("64%.tga$") and Minimap.inset == 50 and Minimap.backdrop.visible)
+	map.db.circle = true
+	rm:ChangeShape()
+	assert(Minimap.mask == "circle" and Minimap.inset == 0 and not Minimap.backdrop.visible)
+	map.db.circle, rm.db.enable = false, false
+	rm:ChangeShape()
+	assert(Minimap.mask == "square" and Minimap.inset == 0 and Minimap.backdrop.visible)
+end
+
+print("Reborn module tests passed")

@@ -1507,7 +1507,7 @@ options.smartTab = {
 				battleground = {
 					order = 2,
 					type = "toggle",
-					name = L["Battleground"],
+					name = L["Instance Chat"],
 				},
 				raidWarning = {
 					order = 3,
