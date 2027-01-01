@@ -249,4 +249,80 @@ do
 	assert(Minimap.mask == "square" and Minimap.inset == 0 and Minimap.backdrop.visible)
 end
 
+-- Reborn can put forbidden frames next to, or inside, chat bubble containers.
+do
+	loadModule("Core/Functions/Core")
+	loadModule("Modules/Social/Emote")
+	local ce = W:GetModule("Emote")
+	ce.db = { enable = true, chatBubbles = true, size = 16 }
+	local function forbiddenCall() error("attempt to access forbidden object") end
+	local function yes() return true end
+	local function no() return false end
+	local forbidden = { IsForbidden = yes, IsShown = forbiddenCall, GetChildren = forbiddenCall, GetText = forbiddenCall }
+	local restricted = { CanBeAccessedInContext = no, IsShown = forbiddenCall }
+	local function frame(...)
+		local children = { ... }
+		return { IsShown = yes, GetChildren = function() return unpack(children) end }
+	end
+	local function label(value)
+		return {
+			value = value, writes = 0,
+			GetText = function(self) return self.value end,
+			SetText = function(self, msg) self.value, self.writes = msg, self.writes + 1 end,
+		}
+	end
+	local normal, skinned, hidden, locked = frame(), frame(), frame(), frame()
+	normal.layoutType, normal.String = "ChatBubble", label("{smile} {unknown}")
+	skinned.isSkinnedElvUI, skinned.text = true, label("{right}")
+	hidden.layoutType, hidden.String, hidden.IsShown = "ChatBubble", forbidden, no
+	locked.layoutType, locked.String = "ChatBubble", forbidden
+	WorldFrame = frame(forbidden, restricted, hidden, locked, frame(forbidden, normal), skinned)
+	ce:ParseChatBubbles()
+	ce:ParseChatBubbles()
+	assert(normal.String.value == "|TInterface\\AddOns\\ElvUI_WindTools\\Media\\Emotes\\smile:16|t {unknown}")
+	assert(normal.String.writes == 1 and skinned.text.writes == 1)
+	assert(skinned.text.value == "|TInterface\\RaidFrame\\ReadyCheck-Ready:16|t")
+
+	WorldFrame = forbidden
+	ce:ParseChatBubbles()
+	WorldFrame = { GetChildren = forbiddenCall }
+	normal.String = label("{smile}")
+	C_ChatBubbles = { GetAllChatBubbles = function() return { forbidden, frame(locked, normal) } end }
+	ce:ParseChatBubbles()
+	assert(normal.String.writes == 1)
+
+	local events, timers = {}, 0
+	function ce:RegisterEvent(event, method) events[event] = method end
+	function ce:UnregisterEvent(event) events[event] = nil end
+	function ce:ScheduleRepeatingTimer(method, delay)
+		assert(delay == 0.1)
+		timers = timers + 1
+		return method
+	end
+	function ce:CancelTimer(method)
+		assert(method == self.bubbleTimer)
+		timers = timers - 1
+	end
+	ce:HandleEmoteWithBubble()
+	local event = "CHAT_MSG_SAY"
+	local onMessage = ce[events[event]]
+	onMessage(ce, event, "hello")
+	assert(timers == 0)
+	onMessage(ce, event, "{smile}")
+	onMessage(ce, event, "{right}")
+	assert(timers == 1)
+	local tick = ce[ce.bubbleTimer]
+	tick(ce)
+	normal.String = label("{smile}")
+	tick(ce)
+	tick(ce)
+	assert(normal.String.writes == 1 and timers == 0)
+	onMessage(ce, event, "{smile}")
+	ce.db.chatBubbles = false
+	ce:HandleEmoteWithBubble()
+	assert(not next(events) and timers == 0)
+	C_ChatBubbles.GetAllChatBubbles = forbiddenCall
+	ce:ParseChatBubbles()
+end
+
 print("Reborn module tests passed")
