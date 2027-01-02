@@ -10,8 +10,8 @@ end
 function W:GetModule(name)
 	return assert(self.Modules[name])
 end
-local function loadModule(path)
-	assert(loadfile("ElvUI_WindTools/" .. path .. ".lua"))("ElvUI_WindTools", { W, F, E, {} })
+local function loadModule(path, locale)
+	assert(loadfile("ElvUI_WindTools/" .. path .. ".lua"))("ElvUI_WindTools", { W, F, E, locale or {}, {} })
 end
 
 tinsert, tremove, strfind, strmatch = table.insert, table.remove, string.find, string.match
@@ -323,6 +323,201 @@ do
 	assert(not next(events) and timers == 0)
 	C_ChatBubbles.GetAllChatBubbles = forbiddenCall
 	ce:ParseChatBubbles()
+end
+
+-- Reborn redraws visible friend rows through a global and a cached scroll callback.
+do
+	local skins = W.Modules.Skins
+	skins.AddCallback, skins.ReskinTab, skins.CreateShadow = noop, noop, noop
+	function skins:CheckDB() return true end
+	local function label()
+		return { SetText = function(self, value) self.value = value end, GetFont = function() return "font", 12, "" end }
+	end
+	local row = {
+		buttonType = 3, id = 1, name = label(), info = label(), status = { SetTexture = noop },
+		IsShown = function() return true end, gameIcon = { IsShown = function() return false end },
+		right = { SetShown = function(self, value) self.visible = value end },
+	}
+	FriendsFrame_UpdateFriends = noop
+	FriendsList_Update = function() FriendsFrame_UpdateFriends() end
+	local scroll = { buttons = { row }, update = FriendsFrame_UpdateFriends }
+	FriendsFrameFriendsScrollFrame = scroll
+	FRIENDS_BUTTON_TYPE_WOW = 3
+	GetFriendInfo = function(index) return "Test" .. index, 80, "Mage", "", true, "" end
+	strsplit = function(_, text) return text end
+	E.db.WT = { social = { friendList = { enable = true, textures = { status = "default" } } } }
+	F.SetFont, F.SetFontWithDB = noop, noop
+	loadModule("Core/Functions/Widgets")
+	loadModule("Modules/Skins/Blizzard/Friends")
+	loadModule("Modules/Social/FriendList")
+	local fl = W:GetModule("FriendList")
+	local function hook(_, object, key, callback)
+		if type(object) == "string" then object, key, callback = _G, object, key end
+		local original = object[key]
+		assert(type(original) == "function", key)
+		object[key] = function() original() callback() end
+	end
+	skins.SecureHook, fl.SecureHook = hook, hook
+	skins:FriendsFrame()
+	fl:Initialize()
+	assert(row.name.value == "Test1" and row.right.visible == false)
+	row.id = 2
+	FriendsFrame_UpdateFriends()
+	assert(row.name.value == "Test2")
+	row.id = 3
+	scroll.update()
+	assert(row.name.value == "Test3")
+	row.id = 4
+	fl:ProfileUpdate()
+	assert(row.name.value == "Test4")
+	row.IsShown = function() return false end
+	row.id = 5
+	scroll.update()
+	assert(row.name.value == "Test4")
+end
+
+-- Bags may be enabled before ElvUI has constructed both containers.
+do
+	local bags = { Initialize = noop }
+	E.GetModule = function() return bags end
+	E.private = { bags = { enable = true }, WT = { skins = { elvui = { enable = true, bags = true } } } }
+	local skins = W.Modules.Skins
+	local afterInit
+	function skins:IsHooked() return afterInit ~= nil end
+	function skins:SecureHook(target, name, callback)
+		assert(target == bags and type(target[name]) == "function")
+		afterInit = callback
+	end
+	function skins:CreateShadow(frame) frame.styled = true end
+	loadModule("Modules/Skins/ElvUI/Bags")
+	skins:ElvUI_Bags()
+	bags.BagFrame = { ContainerHolder = {} }
+	bags.BankFrame = { ContainerHolder = {} }
+	afterInit()
+	for _, bag in ipairs({ bags.BagFrame, bags.BankFrame }) do
+		assert(bag.styled and bag.ContainerHolder.styled)
+	end
+end
+
+-- Check delayed loading, map mode changes, combat deferral and reuse of exploration textures.
+do
+	local onLoad, afterCombat, combat, refresh
+	ceil, floor = math.ceil, math.floor
+	local events, tiles, explored = {}, {}, {}
+	local pin = {}
+	function pin:CreateTexture()
+		local tile = {
+			SetPoint = noop, ClearAllPoints = noop, SetTexCoord = noop, SetVertexColor = noop, SetAlpha = noop,
+			SetSize = function(_, w, h) assert(w > 0 and h > 0) end,
+			SetTexture = function(self, name) self.path = name end,
+			Show = function(self) self.shown = true end, Hide = function(self) self.shown = false end,
+		}
+		table.insert(tiles, tile)
+		return tile
+	end
+	function pin:RefreshOverlays() end
+	EventUtil = { ContinueOnAddOnLoaded = function(name, cb) assert(name == "Blizzard_WorldMap") onLoad = cb end }
+	EventRegistry = { RegisterCallback = function(_, event, cb, owner) events[event] = function() cb(owner) end end }
+	F.TaskManager = { AfterCombat = function(_, cb, owner)
+		assert(not afterCombat, "duplicate scale task")
+		afterCombat = function() cb(owner) end
+	end }
+	IsAddOnLoaded = function() return false end
+	InCombatLockdown = function() return combat end
+	C_MapExplorationInfo = { GetExploredMapTextures = function() return explored end }
+	wipe = function(t) for k in pairs(t) do t[k] = nil end end
+	E.private.WT.maps = { worldMap = { enable = true, scale = { enable = true, size = 1.24 } } }
+	E.db.WT.maps = { worldMap = { reveal = { enable = true, color = {} } } }
+	loadModule("Modules/Maps/WorldMap")
+	local wm = W:GetModule("WorldMap")
+	function wm:SecureHook(target, method, handler)
+		assert(target == pin and type(target[method]) == "function")
+		refresh = function() self[handler](self) end
+	end
+	wm:Initialize()
+	local map = { SetClampedToScreen = noop, id = 15 }
+	function map:EnumeratePinsByTemplate(name)
+		assert(name == "MapExplorationPinTemplate")
+		return pairs({ [pin] = true })
+	end
+	function map:IsShown() return true end
+	function map:GetMapID() return self.id end
+	function map:IsMaximized() return self.maximized end
+	function map:SetScale(scale) self.scale = scale end
+	WorldMapFrame = map
+	onLoad()
+	assert(map.scale == 1.24 and #tiles > 0)
+	local found = false
+	for _, tile in ipairs(tiles) do
+		if tile.shown and tile.path:find("CHILLWINDPOINT") then found = true end
+	end
+	assert(found)
+	map.maximized = true
+	events.WorldMapMaximized()
+	assert(map.scale == 1)
+	combat, map.maximized = true, false
+	events.WorldMapMinimized()
+	events.WorldMapMinimized()
+	assert(map.scale == 1)
+	combat = false
+	afterCombat()
+	assert(map.scale == 1.24)
+	explored = { { textureWidth = 350, textureHeight = 370, offsetX = 626, offsetY = 253 } }
+	refresh()
+	for _, tile in ipairs(tiles) do
+		assert(not tile.shown or not tile.path:find("CHILLWINDPOINT"))
+	end
+	map.id = 100001
+	refresh()
+	for _, tile in ipairs(tiles) do assert(not tile.shown) end
+end
+
+-- Reborn validates the intrinsic type when loading the menu and scroll templates.
+do
+	local types = { WowStyle1DropdownTemplate = "DropdownButton", MinimalScrollBar = "EventFrame", WowScrollBoxList = "Frame" }
+	local menus = 0
+	local function widget()
+		return setmetatable({}, { __index = function() return noop end })
+	end
+	function CreateFrame(kind, name, _, template)
+		local frame = widget()
+		if types[template] then assert(types[template] == kind, template) end
+		if template == "WowStyle1DropdownTemplate" then
+			function frame:SetupMenu(generator)
+				menus = menus + 1
+				self.GenerateMenu = function() generator(self, widget()) end
+				self:GenerateMenu()
+			end
+		end
+		frame.Instructions, frame.text = widget(), widget()
+		frame.CreateFontString, frame.CreateTexture, frame.GetStatusBarTexture = widget, widget, widget
+		if template == "FauxScrollFrameTemplate" then _G[name .. "ScrollBar"] = widget() end
+		return frame
+	end
+	CreateFramePool, CreateDataProvider, CreateScrollBoxListLinearView = widget, widget, widget
+	ScrollUtil = { InitScrollBoxListWithScrollBar = noop, AddAcquiredFrameCallback = noop }
+	GetCategoryList, GetKeysArray = function() return {} end, function() return {} end
+	sort, format, max = table.sort, string.format, math.max
+	W.Media, W.Title = { Icons = {}, Textures = {} }, "WindTools"
+	W.Utilities.Color = { ExtractRGBAFromTemplate = noop }
+	W.Modules.Skins.Proxy, W.Modules.Skins.CreateShadow = noop, noop
+	E.db.general, E.media, E.SetSmoothing = { fontSize = 12 }, {}, noop
+	F.GetAdaptiveTextWidth, F.GetCompatibleFont, F.SetFont = function() return 40 end, noop, noop
+	local locale = setmetatable({}, { __index = function(_, key) return key end })
+	loadModule("Modules/Quest/AchievementTracker", locale)
+	local tracker = W:GetModule("AchievementTracker")
+	tracker.db, tracker.SecureHook = { threshold = 0, width = 400, height = 500 }, noop
+	tracker:Construct()
+	tracker.MainFrame:UpdateDropdowns()
+	assert(menus == 2)
+
+	C_Inspect, C_LFGList = {}, {}
+	LFGListFrame = { SearchPanel = widget(), GetHeight = function() return 428 end }
+	loadModule("Modules/Misc/LFGList", locale)
+	local lfg = W:GetModule("LFGList")
+	lfg.db = { filter = { minMembers = 0, minIlvl = 0, maxAge = 0, hidden = {}, include = "", exclude = "" } }
+	lfg:CreateFilterPanel():UpdateWidgets()
+	assert(menus == 7)
 end
 
 print("Reborn module tests passed")

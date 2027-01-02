@@ -584,8 +584,8 @@ end
 
 function LL:CreateFilterPanel()
 	local db = self.db.filter
-	local parent = _G.LFDParentFrame
-	local panel = CreateFrame("Frame", "WTLFGListFilterPanel", _G.LFGListFrame.SearchPanel)
+	local parent = _G.LFGListFrame
+	local panel = CreateFrame("Frame", "WTLFGListFilterPanel", parent.SearchPanel)
 	panel:Size(456, parent:GetHeight())
 	panel:Point("TOPLEFT", parent, "TOPRIGHT", 5, 0)
 	panel:SetTemplate("Transparent")
@@ -630,7 +630,7 @@ function LL:CreateFilterPanel()
 
 	local function dropdown(key, text, tip, options, x, y)
 		local title = label(text, x, y - 6)
-		local button = CreateFrame("Button", "WTLFGListFilter" .. key, panel, "WowStyle1DropdownTemplate")
+		local button = CreateFrame("DropdownButton", "WTLFGListFilter" .. key, panel, "WowStyle1DropdownTemplate")
 		button:Point("TOPLEFT", panel, "TOPLEFT", x + 84, y)
 		S:Proxy("HandleDropDownBox", button, 126)
 		button:SetupMenu(function(_, root)
